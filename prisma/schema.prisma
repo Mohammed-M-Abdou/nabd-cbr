@@ -1,0 +1,106 @@
+// Production PostgreSQL schema ready for deployment (e.g. Supabase / Neon / RDS).
+// During local development the app persists to data/db.json automatically.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String       @id @default(cuid())
+  fullName     String
+  email        String       @unique
+  phone        String?
+  passwordHash String
+  role         UserRole     @default(TRAINEE)
+  enrollments  Enrollment[]
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+}
+
+enum UserRole {
+  TRAINEE
+  ADMIN
+}
+
+model Instructor {
+  id        String   @id @default(cuid())
+  name      String
+  role      String
+  bio       String
+  courses   Course[]
+  createdAt DateTime @default(now())
+}
+
+model Course {
+  id           String       @id @default(cuid())
+  slug         String       @unique
+  title        String
+  category     String
+  level        String
+  summary      String
+  description  String
+  priceSar     Int
+  duration     String
+  nextDate     String
+  location     String
+  seatsTotal   Int
+  seatsLeft    Int
+  rating       Decimal      @db.Decimal(2, 1)
+  trainees     Int          @default(0)
+  validity     String
+  imageUrl     String
+  syllabus     String[]
+  includes     String[]
+  instructorId String
+  instructor   Instructor   @relation(fields: [instructorId], references: [id])
+  enrollments  Enrollment[]
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+}
+
+model Enrollment {
+  id          String           @id @default(cuid())
+  reference   String           @unique
+  userId      String
+  courseId    String
+  status      EnrollmentStatus @default(CONFIRMED)
+  payment     Payment?
+  user        User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  course      Course           @relation(fields: [courseId], references: [id])
+  createdAt   DateTime         @default(now())
+
+  @@unique([userId, courseId])
+}
+
+enum EnrollmentStatus {
+  PENDING_PAYMENT
+  CONFIRMED
+  COMPLETED
+  CANCELLED
+}
+
+model Payment {
+  id           String        @id @default(cuid())
+  enrollmentId String        @unique
+  provider     String        // e.g. "moyasar", "hyperpay", "tap", "stripe"
+  providerRef  String?       @unique
+  method       String        // "card" | "apple_pay" | "bank_transfer"
+  amountSar    Decimal       @db.Decimal(10, 2)
+  vatSar       Decimal       @db.Decimal(10, 2)
+  status       PaymentStatus @default(PAID)
+  paidAt       DateTime?
+  enrollment   Enrollment    @relation(fields: [enrollmentId], references: [id], onDelete: Cascade)
+  createdAt    DateTime      @default(now())
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  FAILED
+  REFUNDED
+}
