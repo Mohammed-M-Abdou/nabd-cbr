@@ -1,4 +1,5 @@
 import fs from "fs";
+import os from "os";
 import path from "path";
 import crypto from "crypto";
 import { INITIAL_COURSES, type Course, computePriceBreakdown } from "./courses";
@@ -42,45 +43,77 @@ interface DatabaseShape {
   courseSeats: Record<string, number>;
 }
 
-const DATA_DIR = path.join(process.cwd(), "data");
+// On serverless platforms like Vercel, /var/task is read-only; use os.tmpdir() (/tmp)
+// and an in-memory fallback so read requests never fail with EROFS.
+// For permanent production persistence, switch to PostgreSQL via prisma/schema.prisma.
+const IS_SERVERLESS = Boolean(
+  process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME
+);
+const DATA_DIR = IS_SERVERLESS
+  ? path.join(os.tmpdir(), "nabd-cpr-data")
+  : path.join(process.cwd(), "data");
 const DB_PATH = path.join(DATA_DIR, "db.json");
 const SESSION_SECRET =
   process.env.SESSION_SECRET || "nabd-cpr-dev-secret-change-in-production-2026";
 export const SESSION_COOKIE_NAME = "nabd_session";
 
-function ensureDb(): DatabaseShape {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-  if (!fs.existsSync(DB_PATH)) {
-    const initialSeats: Record<string, number> = {};
-    for (const c of INITIAL_COURSES) {
-      initialSeats[c.id] = c.seatsLeft;
-    }
-    const seed: DatabaseShape = {
-      users: [],
-      enrollments: [],
-      courseSeats: initialSeats,
-    };
-    fs.writeFileSync(DB_PATH, JSON.stringify(seed, null, 2), "utf8");
-    return seed;
-  }
-  const raw = fs.readFileSync(DB_PATH, "utf8");
-  const parsed = JSON.parse(raw) as DatabaseShape;
-  if (!parsed.courseSeats) parsed.courseSeats = {};
+const globalForDb = globalThis as typeof globalThis & {
+  __nabdCprDb?: DatabaseShape;
+};
+
+function createSeedDb(): DatabaseShape {
+  const initialSeats: Record<string, number> = {};
   for (const c of INITIAL_COURSES) {
-    if (typeof parsed.courseSeats[c.id] !== "number") {
-      parsed.courseSeats[c.id] = c.seatsLeft;
+    initialSeats[c.id] = c.seatsLeft;
+  }
+  return {
+    users: [],
+    enrollments: [],
+    courseSeats: initialSeats,
+  };
+}
+
+function hydrateSeats(db: DatabaseShape): DatabaseShape {
+  if (!db.users) db.users = [];
+  if (!db.enrollments) db.enrollments = [];
+  if (!db.courseSeats) db.courseSeats = {};
+  for (const c of INITIAL_COURSES) {
+    if (typeof db.courseSeats[c.id] !== "number") {
+      db.courseSeats[c.id] = c.seatsLeft;
     }
   }
-  return parsed;
+  return db;
+}
+
+function ensureDb(): DatabaseShape {
+  if (globalForDb.__nabdCprDb) {
+    return hydrateSeats(globalForDb.__nabdCprDb);
+  }
+  try {
+    if (fs.existsSync(DB_PATH)) {
+      const raw = fs.readFileSync(DB_PATH, "utf8");
+      const parsed = hydrateSeats(JSON.parse(raw) as DatabaseShape);
+      globalForDb.__nabdCprDb = parsed;
+      return parsed;
+    }
+  } catch {
+    // Ignore read errors and fall back to seeded in-memory state.
+  }
+  const seed = createSeedDb();
+  globalForDb.__nabdCprDb = seed;
+  return seed;
 }
 
 function writeDb(db: DatabaseShape) {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+  globalForDb.__nabdCprDb = db;
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    fs.writeFileSync(DB_PATH, JSON.stringify(db, null, 2), "utf8");
+  } catch {
+    // Keep data in memory if the runtime filesystem is read-only.
   }
-  fs.writeFileSync(DB_PATH, JSON.stringify(db, null, 2), "utf8");
 }
 
 export function hashPassword(password: string): string {
